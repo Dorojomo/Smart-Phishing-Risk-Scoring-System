@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+pydantic
+redis>=5.0.0
+pandas
+joblib
+scikit-learn
+xgboost
+beautifulsoup4
+requests
+tldextract

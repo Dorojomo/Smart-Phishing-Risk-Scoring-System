@@ -1,0 +1,97 @@
+############################
+# OS
+############################
+.DS_Store
+Thumbs.db
+
+############################
+# IDE / Editor
+############################
+.idea/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+############################
+# .NET / Rider
+############################
+bin/
+obj/
+*.dll
+*.exe
+*.pdb
+*.cache
+*.log
+
+############################
+# ASP.NET Core
+############################
+appsettings.Development.json
+appsettings.Local.json
+secrets.json
+
+############################
+# Node / React / Vite
+############################
+node_modules/
+dist/
+build/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+############################
+# Environment files
+############################
+.env
+.env.dev
+__pycache__/
+*.pyc
+############################
+# Docker
+############################
+docker-compose.override.yml
+*.tar
+
+############################
+# Database
+############################
+*.db
+*.sqlite
+*.sqlite3
+pgdata/
+postgres-data/
+
+############################
+# Logs
+############################
+logs/
+*.log
+
+############################
+# Test / Coverage
+############################
+coverage/
+TestResults/
+
+############################
+# Temporary / Backup
+############################
+*.tmp
+*.bak
+*.swp
+
+############################
+# AI Service Local Artifacts
+############################
+ai_service/model/venv
+ai_service/model/runs
+ai_service/model/parts
+ai_service/model/train
+ai_service/model/test
+ai_service/model/validation
+ai_service/model/urls

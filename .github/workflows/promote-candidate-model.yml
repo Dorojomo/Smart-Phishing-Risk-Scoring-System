@@ -1,0 +1,140 @@
+name: Promote Candidate Model
+run-name: Promote candidate by ${{ github.actor }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: "Candidate run id under backup root (example: run_2026-03-17_17-26-38)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: model-lifecycle-host
+  cancel-in-progress: false
+
+jobs:
+  promote-candidate:
+    runs-on: self-hosted
+    env:
+      PYTHON_BIN: /opt/homebrew/opt/python@3.11/bin/python3.11
+      PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      - name: Validate local Python runtime
+        run: |
+          if [[ ! -x "$PYTHON_BIN" ]]; then
+            echo "Python 3.11 bulunamadi: $PYTHON_BIN" >&2
+            echo "Host makinede 'brew install python@3.11' calistirin." >&2
+            exit 1
+          fi
+          "$PYTHON_BIN" --version
+
+      - name: Create .env file
+        run: |
+          echo "${{ secrets.ENV_FILE }}" > .env
+          echo ".env dosyasi basariyla olusturuldu"
+
+      - name: Prepare promote workspace
+        run: |
+          PROMOTE_DIR="$GITHUB_WORKSPACE/.tmp/promote_candidate"
+          RESULT_JSON="$PROMOTE_DIR/promote_result.json"
+
+          MODEL_CURRENT_DIR=$(awk -F= '$1=="MODEL_CURRENT_DIR" {sub(/^[^=]*=/, ""); print; exit}' .env)
+          MODEL_BACKUP_DIR=$(awk -F= '$1=="MODEL_BACKUP_DIR" {sub(/^[^=]*=/, ""); print; exit}' .env)
+
+          if [[ -z "$MODEL_CURRENT_DIR" ]]; then
+            MODEL_CURRENT_DIR="$HOME/sdp-model-store/current"
+          fi
+          if [[ -z "$MODEL_BACKUP_DIR" ]]; then
+            MODEL_BACKUP_DIR="$HOME/sdp-model-store/backup"
+          fi
+
+          CANDIDATE_RUN_DIR="$MODEL_BACKUP_DIR/${{ inputs.candidate_run_id }}"
+
+          mkdir -p "$PROMOTE_DIR" "$MODEL_CURRENT_DIR" "$MODEL_BACKUP_DIR"
+
+          if [[ ! -d "$CANDIDATE_RUN_DIR" ]]; then
+            echo "Candidate run klasoru bulunamadi: $CANDIDATE_RUN_DIR" >&2
+            echo "Model backup dizinindeki son run klasorleri:" >&2
+            ls -1dt "$MODEL_BACKUP_DIR"/run_* 2>/dev/null | head -n 20 >&2 || true
+            exit 1
+          fi
+
+          echo "PROMOTE_DIR=$PROMOTE_DIR" >> "$GITHUB_ENV"
+          echo "RESULT_JSON=$RESULT_JSON" >> "$GITHUB_ENV"
+          echo "CURRENT_MODEL_DIR=$MODEL_CURRENT_DIR" >> "$GITHUB_ENV"
+          echo "RUNS_ROOT=$MODEL_BACKUP_DIR" >> "$GITHUB_ENV"
+          echo "CANDIDATE_RUN_DIR=$CANDIDATE_RUN_DIR" >> "$GITHUB_ENV"
+
+      - name: Promote candidate into current model directory
+        id: promote
+        run: |
+          "$PYTHON_BIN" ai_service/workflows/promote/promote_candidate.py \
+            --candidate-dir "$CANDIDATE_RUN_DIR" \
+            --current-dir "$CURRENT_MODEL_DIR" \
+            --runs-root "$RUNS_ROOT" \
+            --result-output "$RESULT_JSON"
+
+          CHANGED=$("$PYTHON_BIN" - "$RESULT_JSON" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], 'r', encoding='utf-8') as f:
+              data = json.load(f)
+          print(str(data.get('changed', False)).lower())
+          PY
+          )
+
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+
+      - name: Write promotion summary
+        run: |
+          "$PYTHON_BIN" - "$RESULT_JSON" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+
+          result_path, summary_path = sys.argv[1:3]
+          with open(result_path, 'r', encoding='utf-8') as f:
+              result = json.load(f)
+
+          with open(summary_path, 'a', encoding='utf-8') as out:
+              out.write("## Promotion Summary\n\n")
+              out.write(f"- Changed: `{result.get('changed')}`\n")
+              out.write(f"- Candidate dir: `{result.get('candidate_dir')}`\n")
+              out.write(f"- Current dir: `{result.get('current_dir')}`\n")
+              out.write(f"- Backup dir: `{result.get('backup_dir')}`\n")
+          PY
+
+      - name: Restart AI service (only when changed)
+        if: steps.promote.outputs.changed == 'true'
+        run: |
+          docker compose --env-file .env -f docker-compose.yml -p sdp-prod up -d --no-deps --build ai-service
+          docker ps --filter name=sdp-prod-ai-service --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
+
+      - name: Skip restart (no model change)
+        if: steps.promote.outputs.changed != 'true'
+        run: echo "Model dosyalari degismedi. Restart adimi atlandi."
+
+      - name: Upload promotion result artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: promote-result
+          path: ${{ env.RESULT_JSON }}
+          retention-days: 14
+
+      - name: Cleanup promote workspace
+        if: always()
+        run: |
+          if [[ -n "${PROMOTE_DIR:-}" && -d "${PROMOTE_DIR}" ]]; then
+            rm -rf "$PROMOTE_DIR"
+          fi

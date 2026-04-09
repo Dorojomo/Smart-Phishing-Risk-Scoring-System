@@ -1,0 +1,10 @@
+# Veri Toplama ve Web Islemleri
+beautifulsoup4
+requests
+tldextract
+
+# Makine Ogrenmesi ve Veri Manipulasyonu (Asama 1)
+pandas
+scikit-learn
+xgboost
+optuna

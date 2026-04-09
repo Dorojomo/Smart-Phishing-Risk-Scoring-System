@@ -1,0 +1,25 @@
+# Git / IDE
+.git
+.idea
+.vscode
+
+# OS
+.DS_Store
+
+# .NET build artifacts
+**/bin
+**/obj
+
+# Node
+**/node_modules
+**/dist
+**/build
+**/.vite
+
+# Docker
+**/*.tar
+
+# Env files
+.env
+.env.*
+!.env.example

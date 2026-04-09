@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Phishing Detection Tracker",
+  "version": "2.0",
+  "description": "Monitors tabs and sends URLs to the AI Backend",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "permissions": ["storage", "tabs"],
+  "host_permissions": [
+    "*://api.netfilter.tech/*",
+    "http://localhost:3000/*",
+    "http://localhost:5173/*",
+    "https://netfilter.tech/*",
+    "https://www.netfilter.tech/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>",
+        "http://localhost:3000/*",
+        "http://localhost:5173/*",
+        "https://netfilter.tech/*",
+        "https://www.netfilter.tech/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

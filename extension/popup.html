@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=JetBrains+Mono:wght@400;500;700&display=swap');
+
+        :root {
+            --bg-base: #0f1115;
+            --bg-input: #0a0b0d;
+            --border: #303640;
+            --accent: #22b7c7;
+            --text-primary: #f8fafc;
+            --text-secondary: #94a3b8;
+            --font-display: 'Barlow Condensed', sans-serif;
+            --font-mono: 'JetBrains Mono', monospace;
+        }
+
+        body {
+            width: 350px;
+            margin: 0;
+            background-color: var(--bg-base);
+            color: var(--text-primary);
+            font-family: var(--font-mono);
+            border: 2px solid var(--border);
+            border-top: 4px solid var(--accent);
+            box-sizing: border-box;
+            position: relative;
+            z-index: 1;
+        }
+
+        /* grid arka plan (popup'a uygun ölçekte) */
+        body::after {
+            content: '';
+            position: absolute;
+            inset: 0;
+            background-image:
+              linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+              linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+            background-size: 16px 16px;
+            pointer-events: none;
+            z-index: -1;
+        }
+
+        .container {
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .status-tag {
+            display: inline-block;
+            padding: 2px 6px;
+            font-family: var(--font-mono);
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            color: var(--accent);
+            background: var(--bg-input);
+            align-self: flex-start;
+            box-shadow: 2px 2px 0px var(--border);
+        }
+
+        h1 {
+            margin: 0;
+            font-family: var(--font-display);
+            font-size: 22px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.02em;
+            color: var(--text-primary);
+            line-height: 1;
+        }
+
+        p {
+            margin: 0;
+            font-family: var(--font-mono);
+            font-size: 12px;
+            color: var(--text-secondary);
+            line-height: 1.4;
+        }
+
+        .input-group {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-top: 2px;
+        }
+
+        input {
+            background-color: var(--bg-input);
+            border: 2px solid var(--border);
+            padding: 10px 12px;
+            color: var(--text-primary);
+            font-family: var(--font-mono);
+            font-size: 12px;
+            outline: none;
+            transition: all 0.1s;
+        }
+
+        input:focus {
+            border-color: var(--accent);
+            box-shadow: 3px 3px 0px var(--accent);
+        }
+
+        button {
+            background-color: var(--accent);
+            color: #000;
+            border: 2px solid var(--accent);
+            padding: 10px;
+            font-family: var(--font-mono);
+            font-weight: 700;
+            font-size: 13px;
+            text-transform: uppercase;
+            cursor: pointer;
+            box-shadow: 4px 4px 0px var(--border);
+            transition: all 0.1s;
+        }
+
+        /* buton basılma efekti */
+        button:active {
+            transform: translate(4px, 4px);
+            box-shadow: 0px 0px 0px var(--border);
+        }
+
+        #result {
+            margin-top: 2px;
+            padding: 12px;
+            background-color: var(--bg-input);
+            border: 2px solid var(--border);
+            border-left: 4px solid var(--accent);
+            font-family: var(--font-mono);
+            font-size: 11px;
+            color: var(--text-primary);
+            min-height: 40px;
+            word-break: break-word;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <span class="status-tag">Phishing Shield Beta</span>
+    <h1>Analyze Content</h1>
+    <p>Log in on the NetFilter web app first, then verify the safety of the current page or specific URLs.</p>
+
+    <div class="input-group">
+        <input type="text" id="input-url" placeholder="https://example.com" />
+        <button id="send-btn">Run Detection</button>
+    </div>
+
+    <div id="result">Waiting for URL. Login sync will come from the web app.</div>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>

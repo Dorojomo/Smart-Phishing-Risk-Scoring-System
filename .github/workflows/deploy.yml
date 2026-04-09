@@ -1,0 +1,66 @@
+name: Mac Mini Auto Deploy
+run-name: Deploying ${{ github.event.head_commit.message }}
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "ai_service/model/currentModelDirectory/**"
+
+jobs:
+  build-and-deploy:
+    runs-on: self-hosted
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      # Logging
+      - name: Create Deployment Log
+        run: |
+          echo "========================================" >> deploy_history.log
+          echo "Tarih: $(date)" >> deploy_history.log
+          echo "Yapan: ${{ github.actor }}" >> deploy_history.log
+          echo "Commit ID: ${{ github.sha }}" >> deploy_history.log
+          echo "Mesaj: ${{ github.event.head_commit.message }}" >> deploy_history.log
+          echo "========================================" >> deploy_history.log
+          
+      - name: Create .env file
+        run: |
+          echo "${{ secrets.ENV_FILE }}" > .env
+          echo ".env dosyası başarıyla oluşturuldu!"
+
+      - name: Ensure persistent model directories
+        run: |
+          MODEL_CURRENT_DIR=$(awk -F= '$1=="MODEL_CURRENT_DIR" {sub(/^[^=]*=/, ""); print; exit}' .env)
+          MODEL_BACKUP_DIR=$(awk -F= '$1=="MODEL_BACKUP_DIR" {sub(/^[^=]*=/, ""); print; exit}' .env)
+
+          if [[ -z "$MODEL_CURRENT_DIR" ]]; then
+            MODEL_CURRENT_DIR="$HOME/sdp-model-store/current"
+          fi
+          if [[ -z "$MODEL_BACKUP_DIR" ]]; then
+            MODEL_BACKUP_DIR="$HOME/sdp-model-store/backup"
+          fi
+
+          mkdir -p "$MODEL_CURRENT_DIR" "$MODEL_BACKUP_DIR"
+
+          if [[ ! -f "$MODEL_CURRENT_DIR/rf_model.joblib" || ! -f "$MODEL_CURRENT_DIR/xgb_model.joblib" || ! -f "$MODEL_CURRENT_DIR/meta_learner.joblib" ]]; then
+            echo "Persistent current model dizini bootstrap ediliyor (repo varsayılan modelleri)."
+            cp ai_service/model/currentModelDirectory/rf_model.joblib "$MODEL_CURRENT_DIR/"
+            cp ai_service/model/currentModelDirectory/xgb_model.joblib "$MODEL_CURRENT_DIR/"
+            cp ai_service/model/currentModelDirectory/meta_learner.joblib "$MODEL_CURRENT_DIR/"
+          fi
+
+      # Deploy
+      - name: Deploy with Docker Compose
+        run: |
+          echo "Auto Deploy Başlıyor..."
+          docker rm -f sdp-prod-frontend sdp-prod-backend sdp-prod-db sdp-prod-tunnel || true
+          docker compose -p sdp-prod down || true
+          docker compose --env-file .env -f docker-compose.yml -p sdp-prod up -d --build
+          docker image prune -f
+          
+      # Cleanup
+      - name: Cleanup
+        run: docker image prune -f

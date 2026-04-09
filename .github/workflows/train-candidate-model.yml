@@ -1,0 +1,334 @@
+name: Train Candidate Model
+run-name: Train candidate by ${{ github.actor }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_url:
+        description: "Pre-signed URL of raw labeled dataset CSV (url,result)"
+        required: true
+        type: string
+      trials:
+        description: "Optuna trial count"
+        required: false
+        default: "20"
+        type: string
+      feature_workers:
+        description: "Parallel workers for feature extraction"
+        required: false
+        default: "50"
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: model-lifecycle-host
+  cancel-in-progress: false
+
+jobs:
+  train-candidate:
+    runs-on: self-hosted
+    outputs:
+      candidate_run_id: ${{ steps.capture_run.outputs.run_id }}
+      candidate_run_dir: ${{ steps.capture_run.outputs.run_dir }}
+      model_backup_dir: ${{ steps.prepare_workspace.outputs.model_backup_dir }}
+    env:
+      PYTHON_BIN: /opt/homebrew/opt/python@3.11/bin/python3.11
+      PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      - name: Validate local Python runtime
+        run: |
+          if [[ ! -x "$PYTHON_BIN" ]]; then
+            echo "Python 3.11 bulunamadi: $PYTHON_BIN" >&2
+            echo "Host makinede 'brew install python@3.11' calistirin." >&2
+            exit 1
+          fi
+          "$PYTHON_BIN" --version
+
+      - name: Install training dependencies
+        run: |
+          "$PYTHON_BIN" -m pip install --upgrade pip
+          "$PYTHON_BIN" -m pip install -r ai_service/requirements.txt -r ai_service/workflows/train/requirements.txt
+
+      - name: Prepare workspace and persistent model directories
+        id: prepare_workspace
+        run: |
+          WORK_DIR="$GITHUB_WORKSPACE/.tmp/model_training"
+          SPLIT_DIR="$WORK_DIR/splits"
+          RAW_DATASET="$WORK_DIR/raw_dataset.csv"
+          FEATURE_DATASET="$WORK_DIR/features.csv"
+          RUN_INFO_JSON="$WORK_DIR/run_info.json"
+          CANDIDATE_METRICS_JSON="$WORK_DIR/candidate_metrics.json"
+          CURRENT_METRICS_JSON="$WORK_DIR/current_metrics.json"
+
+          MODEL_STORE_ROOT="$HOME/sdp-model-store"
+          MODEL_CURRENT_DIR="$MODEL_STORE_ROOT/current"
+          MODEL_BACKUP_DIR="$MODEL_STORE_ROOT/backup"
+
+          mkdir -p "$WORK_DIR" "$SPLIT_DIR" "$MODEL_CURRENT_DIR" "$MODEL_BACKUP_DIR"
+
+          if [[ ! -f "$MODEL_CURRENT_DIR/rf_model.joblib" || ! -f "$MODEL_CURRENT_DIR/xgb_model.joblib" || ! -f "$MODEL_CURRENT_DIR/meta_learner.joblib" ]]; then
+            if [[ -f "$GITHUB_WORKSPACE/ai_service/model/currentModelDirectory/rf_model.joblib" && -f "$GITHUB_WORKSPACE/ai_service/model/currentModelDirectory/xgb_model.joblib" && -f "$GITHUB_WORKSPACE/ai_service/model/currentModelDirectory/meta_learner.joblib" ]]; then
+              echo "Persistent current model dizini bootstrap ediliyor (repo varsayilan modelleri)."
+              cp "$GITHUB_WORKSPACE/ai_service/model/currentModelDirectory/rf_model.joblib" "$MODEL_CURRENT_DIR/"
+              cp "$GITHUB_WORKSPACE/ai_service/model/currentModelDirectory/xgb_model.joblib" "$MODEL_CURRENT_DIR/"
+              cp "$GITHUB_WORKSPACE/ai_service/model/currentModelDirectory/meta_learner.joblib" "$MODEL_CURRENT_DIR/"
+            fi
+          fi
+
+          echo "WORK_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+          echo "SPLIT_DIR=$SPLIT_DIR" >> "$GITHUB_ENV"
+          echo "RAW_DATASET=$RAW_DATASET" >> "$GITHUB_ENV"
+          echo "FEATURE_DATASET=$FEATURE_DATASET" >> "$GITHUB_ENV"
+          echo "RUN_INFO_JSON=$RUN_INFO_JSON" >> "$GITHUB_ENV"
+          echo "CANDIDATE_METRICS_JSON=$CANDIDATE_METRICS_JSON" >> "$GITHUB_ENV"
+          echo "CURRENT_METRICS_JSON=$CURRENT_METRICS_JSON" >> "$GITHUB_ENV"
+          echo "CURRENT_MODEL_DIR=$MODEL_CURRENT_DIR" >> "$GITHUB_ENV"
+          echo "MODEL_BACKUP_DIR=$MODEL_BACKUP_DIR" >> "$GITHUB_ENV"
+
+          echo "model_backup_dir=$MODEL_BACKUP_DIR" >> "$GITHUB_OUTPUT"
+
+          DATASET_URL="${{ inputs.dataset_url }}"
+          DOWNLOAD_URL="$DATASET_URL"
+
+          extract_drive_file_id() {
+            local url="$1"
+            if [[ "$url" =~ drive\.google\.com/file/d/([^/?]+) ]]; then
+              echo "${BASH_REMATCH[1]}"
+              return 0
+            fi
+            if [[ "$url" =~ [\?\&]id=([^&]+) ]]; then
+              echo "${BASH_REMATCH[1]}"
+              return 0
+            fi
+            return 1
+          }
+
+          if [[ "$DATASET_URL" == *"drive.google.com"* ]]; then
+            if FILE_ID="$(extract_drive_file_id "$DATASET_URL")"; then
+              DOWNLOAD_URL="https://drive.google.com/uc?export=download&id=$FILE_ID"
+              echo "Google Drive link algilandi, direct download endpoint kullanilacak."
+            else
+              echo "Google Drive URL'den file id ayristirilamadi: $DATASET_URL" >&2
+              exit 1
+            fi
+          fi
+
+          curl --fail --location --retry 3 --retry-delay 2 "$DOWNLOAD_URL" -o "$RAW_DATASET"
+
+          if [[ ! -s "$RAW_DATASET" ]]; then
+            echo "Indirilen dataset bos: $RAW_DATASET" >&2
+            exit 1
+          fi
+
+          if head -c 4096 "$RAW_DATASET" | tr '[:upper:]' '[:lower:]' | grep -Eq '<!doctype html|<html'; then
+            echo "Indirilen icerik CSV degil, HTML dondu. dataset_url dogrudan indirilebilir CSV olmalidir." >&2
+            echo "Google Drive icin ornek: https://drive.google.com/uc?export=download&id=<FILE_ID>" >&2
+            echo "---- first 5 lines ----" >&2
+            head -n 5 "$RAW_DATASET" | sed -n 'l' >&2
+            exit 1
+          fi
+
+          echo "---- first 5 lines ----"
+          head -n 5 "$RAW_DATASET" | sed -n 'l'
+
+      - name: Extract URL features (parallel)
+        run: |
+          "$PYTHON_BIN" ai_service/workflows/train/feature_engineering/csv_feature_extractor.py \
+            --input "$RAW_DATASET" \
+            --output "$FEATURE_DATASET" \
+            --workers "${{ inputs.feature_workers }}" \
+            --request-timeout 3 \
+            --progress-interval 30
+
+      - name: Build train/val/test splits (80/10/10 stratified)
+        run: |
+          "$PYTHON_BIN" ai_service/workflows/train/feature_engineering/make_dataset.py \
+            --input-file "$FEATURE_DATASET" \
+            --output-dir "$SPLIT_DIR" \
+            --train-ratio 0.8 \
+            --val-ratio 0.1 \
+            --test-ratio 0.1 \
+            --label-column Result
+
+      - name: Run full training pipeline
+        run: |
+          "$PYTHON_BIN" ai_service/workflows/train/run_full_pipeline.py \
+            --train-files "$SPLIT_DIR/train.csv" \
+            --val-file "$SPLIT_DIR/val.csv" \
+            --test-file "$SPLIT_DIR/test.csv" \
+            --trials "${{ inputs.trials }}" \
+            --runs-root "$MODEL_BACKUP_DIR" \
+            --run-info-output "$RUN_INFO_JSON" \
+            --metrics-output "$CANDIDATE_METRICS_JSON"
+
+      - name: Capture candidate run metadata
+        id: capture_run
+        run: |
+          RUN_ID=$("$PYTHON_BIN" - "$RUN_INFO_JSON" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], 'r', encoding='utf-8') as f:
+              data = json.load(f)
+          print(data['run_id'])
+          PY
+          )
+
+          RUN_DIR=$("$PYTHON_BIN" - "$RUN_INFO_JSON" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], 'r', encoding='utf-8') as f:
+              data = json.load(f)
+          print(data['run_dir'])
+          PY
+          )
+
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          echo "RUN_DIR=$RUN_DIR" >> "$GITHUB_ENV"
+
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "run_dir=$RUN_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Evaluate current production model (if available)
+        run: |
+          if [[ -f "$CURRENT_MODEL_DIR/rf_model.joblib" && -f "$CURRENT_MODEL_DIR/xgb_model.joblib" && -f "$CURRENT_MODEL_DIR/meta_learner.joblib" ]]; then
+            if "$PYTHON_BIN" ai_service/workflows/train/steps/step4_evaluator.py \
+              --test-file "$SPLIT_DIR/test.csv" \
+              --model-dir "$CURRENT_MODEL_DIR" \
+              --metrics-output "$CURRENT_METRICS_JSON"; then
+              echo "CURRENT_METRICS_AVAILABLE=true" >> "$GITHUB_ENV"
+            else
+              echo "Current model evaluation failed. Muhtemel sebep: feature schema uyumsuzlugu." >&2
+              echo '{"error":"Current model evaluation failed (likely feature schema mismatch with latest extractor output)."}' > "$CURRENT_METRICS_JSON"
+              echo "CURRENT_METRICS_AVAILABLE=false" >> "$GITHUB_ENV"
+            fi
+          else
+            echo '{"error": "Current model files not found"}' > "$CURRENT_METRICS_JSON"
+            echo "CURRENT_METRICS_AVAILABLE=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build comparison summary
+        run: |
+          "$PYTHON_BIN" - "$CANDIDATE_METRICS_JSON" "$CURRENT_METRICS_JSON" "$RUN_INFO_JSON" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+
+          candidate_path, current_path, run_info_path, summary_path = sys.argv[1:5]
+
+          with open(candidate_path, 'r', encoding='utf-8') as f:
+              candidate = json.load(f)
+          with open(current_path, 'r', encoding='utf-8') as f:
+              current = json.load(f)
+          with open(run_info_path, 'r', encoding='utf-8') as f:
+              run_info = json.load(f)
+
+          def fmt(metric_dict, key):
+              value = metric_dict.get(key)
+              if value is None:
+                  return "N/A"
+              if isinstance(value, (int, float)):
+                  return f"{value:.4f}"
+              return str(value)
+
+          rows = [
+              ("accuracy", fmt(current, "accuracy"), fmt(candidate, "accuracy")),
+              ("macro_precision", fmt(current, "macro_precision"), fmt(candidate, "macro_precision")),
+              ("macro_recall", fmt(current, "macro_recall"), fmt(candidate, "macro_recall")),
+              ("macro_f1", fmt(current, "macro_f1"), fmt(candidate, "macro_f1")),
+              ("phishing_recall", fmt(current, "phishing_recall"), fmt(candidate, "phishing_recall")),
+              ("legitimate_recall", fmt(current, "legitimate_recall"), fmt(candidate, "legitimate_recall")),
+          ]
+
+          with open(summary_path, 'a', encoding='utf-8') as out:
+              out.write("## Candidate Training Summary\n\n")
+              out.write(f"- Candidate run id: `{run_info.get('run_id', 'unknown')}`\n")
+              out.write(f"- Candidate run dir: `{run_info.get('run_dir', 'unknown')}`\n")
+              out.write(f"- Promote workflow input `candidate_run_id`: `{run_info.get('run_id', 'unknown')}`\n")
+              out.write("\n")
+              out.write("| Metric | Current | Candidate |\n")
+              out.write("|---|---:|---:|\n")
+              for metric, current_value, candidate_value in rows:
+                  out.write(f"| {metric} | {current_value} | {candidate_value} |\n")
+          PY
+
+      - name: Cleanup temporary training workspace
+        if: always()
+        run: |
+          if [[ -n "${WORK_DIR:-}" && -d "${WORK_DIR}" ]]; then
+            rm -rf "$WORK_DIR"
+          fi
+
+  analyze-feature-impact:
+    runs-on: self-hosted
+    needs: train-candidate
+    env:
+      PYTHON_BIN: /opt/homebrew/opt/python@3.11/bin/python3.11
+      PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+
+      - name: Validate local Python runtime
+        run: |
+          if [[ ! -x "$PYTHON_BIN" ]]; then
+            echo "Python 3.11 bulunamadi: $PYTHON_BIN" >&2
+            echo "Host makinede 'brew install python@3.11' calistirin." >&2
+            exit 1
+          fi
+          "$PYTHON_BIN" --version
+
+      - name: Install analysis dependencies
+        run: |
+          "$PYTHON_BIN" -m pip install --upgrade pip
+          "$PYTHON_BIN" -m pip install -r ai_service/requirements.txt -r ai_service/workflows/train/requirements.txt
+
+      - name: Prepare analysis workspace
+        run: |
+          ANALYSIS_DIR="$GITHUB_WORKSPACE/.tmp/feature_analysis"
+          ANALYSIS_JSON="$ANALYSIS_DIR/feature_importance.json"
+          CANDIDATE_RUN_DIR="${{ needs.train-candidate.outputs.candidate_run_dir }}"
+
+          mkdir -p "$ANALYSIS_DIR"
+
+          if [[ -z "$CANDIDATE_RUN_DIR" || ! -d "$CANDIDATE_RUN_DIR" ]]; then
+            echo "Candidate run klasoru bulunamadi: $CANDIDATE_RUN_DIR" >&2
+            exit 1
+          fi
+
+          echo "ANALYSIS_DIR=$ANALYSIS_DIR" >> "$GITHUB_ENV"
+          echo "ANALYSIS_JSON=$ANALYSIS_JSON" >> "$GITHUB_ENV"
+          echo "CANDIDATE_RUN_DIR=$CANDIDATE_RUN_DIR" >> "$GITHUB_ENV"
+
+      - name: Print feature impact rankings for best models
+        run: |
+          "$PYTHON_BIN" ai_service/workflows/train/feature_analyzer.py \
+            --run-dir "$CANDIDATE_RUN_DIR" \
+            --top-k 25 \
+            --json-output "$ANALYSIS_JSON"
+
+      - name: Upload feature impact report
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-feature-impact
+          path: ${{ env.ANALYSIS_JSON }}
+          retention-days: 14
+
+      - name: Cleanup analysis workspace
+        if: always()
+        run: |
+          if [[ -n "${ANALYSIS_DIR:-}" && -d "${ANALYSIS_DIR}" ]]; then
+            rm -rf "$ANALYSIS_DIR"
+          fi
